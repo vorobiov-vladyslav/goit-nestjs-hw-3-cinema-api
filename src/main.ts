@@ -13,10 +13,10 @@ async function bootstrap(): Promise<void> {
     .setTitle('Cinema API')
     .setDescription(
       'REST API кінотеатру: фільми, зали, сеанси та бронювання. ' +
-        'ДЗ №2 курсу «Back-end розробка з Node.js (NestJS)». ' +
-        'PostgreSQL, TypeORM, міграції та транзакційне бронювання.',
+        'ДЗ №3 курсу «Back-end розробка з Node.js (NestJS)». ' +
+        'MongoDB, Mongoose, вкладені місця й бронювання та атомарне оновлення документа сеансу.',
     )
-    .setVersion('2.0')
+    .setVersion('3.0')
     .addTag('films', 'Фільми')
     .addTag('halls', 'Зали та їхні місця')
     .addTag('showings', 'Сеанси та схема місць')

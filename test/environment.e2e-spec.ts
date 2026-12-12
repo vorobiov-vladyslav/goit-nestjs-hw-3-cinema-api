@@ -3,24 +3,37 @@ import { validateEnvironment } from '../src/config/environment';
 
 describe('Environment validation', () => {
   const valid = {
-    DB_HOST: '127.0.0.1', DB_PORT: '5432', DB_USERNAME: 'cinema',
-    DB_PASSWORD: 'test-password', DB_DATABASE: 'cinema_test',
+    MONGODB_URI: 'mongodb://127.0.0.1:27017/cinema_test',
   };
 
-  it('transforms numeric values and supplies application defaults', () => {
-    expect(validateEnvironment(valid)).toMatchObject({ DB_PORT: 5432, PORT: 3000, NODE_ENV: 'development' });
+  it('supplies application defaults', () => {
+    expect(validateEnvironment(valid)).toMatchObject({
+      MONGODB_URI: valid.MONGODB_URI,
+      PORT: 3000,
+      NODE_ENV: 'development',
+    });
   });
 
-  it.each(Object.keys(valid))('rejects missing %s', (field) => {
-    const input = { ...valid };
-    delete input[field];
-    expect(() => validateEnvironment(input)).toThrow(field);
-  });
+  it('rejects a missing MONGODB_URI and does not echo a secret', () => {
+    expect(() => validateEnvironment({})).toThrow('MONGODB_URI');
 
-  it.each(['0', '65536', 'bad', '12.5', ''])('rejects invalid port %s without exposing passwords', (port) => {
-    expect(() => validateEnvironment({ ...valid, DB_PORT: port })).toThrow('DB_PORT');
-    try { validateEnvironment({ ...valid, DB_PORT: port }); } catch (error) {
-      expect((error as Error).message).not.toContain(valid.DB_PASSWORD);
+    const secretUri = 'mongodb://user:super-secret@127.0.0.1:27017/cinema_test';
+    try {
+      validateEnvironment({ MONGODB_URI: secretUri, PORT: 'bad' });
+    } catch (error) {
+      expect((error as Error).message).toContain('PORT');
+      expect((error as Error).message).not.toContain('super-secret');
     }
   });
+
+  it.each(['0', '65536', 'bad', '12.5', ''])('rejects invalid port %s', (port) => {
+    expect(() => validateEnvironment({ ...valid, PORT: port })).toThrow('PORT');
+  });
+
+  it.each(['', 'http://127.0.0.1:27017/cinema_test', 'redis://127.0.0.1/cinema_test'])(
+    'rejects invalid MongoDB URI %s',
+    (uri) => {
+      expect(() => validateEnvironment({ ...valid, MONGODB_URI: uri })).toThrow('MONGODB_URI');
+    },
+  );
 });

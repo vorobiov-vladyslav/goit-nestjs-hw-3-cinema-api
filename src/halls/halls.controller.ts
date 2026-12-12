@@ -18,9 +18,9 @@ import {
   ApiOkResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { ParseObjectIdPipe } from '../common/object-id';
 import { CreateHallDto } from './dto/create-hall.dto';
 import { HallResponseDto, HallWithSeatsResponseDto } from './dto/hall-response.dto';
-import { Hall, HallSeat } from './entities/hall.entity';
 import { HallsService } from './halls.service';
 
 @ApiTags('halls')
@@ -34,13 +34,13 @@ export class HallsController {
     description: 'Поле відсутнє, має неправильний тип або число не є цілим додатним',
   })
   @ApiConflictResponse({ type: ErrorResponseDto, description: 'Зал з такою назвою вже існує' })
-  create(@Body() dto: CreateHallDto): Promise<Hall> {
+  create(@Body() dto: CreateHallDto): Promise<HallResponseDto> {
     return this.hallsService.create(dto);
   }
 
   @Get()
   @ApiOkResponse({ type: HallResponseDto, isArray: true, description: 'Масив усіх залів' })
-  findAll(): Promise<Hall[]> {
+  findAll(): Promise<HallResponseDto[]> {
     return this.hallsService.findAll();
   }
 
@@ -49,17 +49,19 @@ export class HallsController {
     type: HallWithSeatsResponseDto,
     description: 'Зал разом із переліком усіх його місць',
   })
+  @ApiBadRequestResponse({ type: ErrorResponseDto, description: 'id не є ObjectId формату 24 hex' })
   @ApiNotFoundResponse({ type: ErrorResponseDto, description: 'Залу з таким id немає' })
-  findOne(@Param('id') id: string): Promise<Hall & { seats: HallSeat[] }> {
+  findOne(@Param('id', ParseObjectIdPipe) id: string): Promise<HallWithSeatsResponseDto> {
     return this.hallsService.findOneWithSeats(id);
   }
 
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiNoContentResponse({ description: 'Зал видалено' })
+  @ApiBadRequestResponse({ type: ErrorResponseDto, description: 'id не є ObjectId формату 24 hex' })
   @ApiNotFoundResponse({ type: ErrorResponseDto, description: 'Залу з таким id немає' })
   @ApiConflictResponse({ type: ErrorResponseDto, description: 'На зал посилається хоча б один сеанс' })
-  remove(@Param('id') id: string): Promise<void> {
+  remove(@Param('id', ParseObjectIdPipe) id: string): Promise<void> {
     return this.hallsService.remove(id);
   }
 }

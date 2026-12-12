@@ -2,13 +2,13 @@ import { ApiProperty } from '@nestjs/swagger';
 import { SeatDto } from '../../common/dto/seat.dto';
 
 export class BookingResponseDto {
-  @ApiProperty({ example: '6d1f2e3a-4b5c-6d7e-8f90-1a2b3c4d5e6f', description: 'UUID бронювання' })
+  @ApiProperty({ example: '507f1f77bcf86cd799439014', description: 'ObjectId бронювання (24 hex)' })
   id: string;
 
-  @ApiProperty({ example: '9b2f4c7a-1d3e-4f5a-8b6c-7d8e9f0a1b2c', description: 'Ідентифікатор сеансу' })
+  @ApiProperty({ example: '507f1f77bcf86cd799439013', description: 'ObjectId сеансу (24 hex)' })
   showingId: string;
 
-  @ApiProperty({ type: [SeatDto], description: 'Заброньовані місця' })
+  @ApiProperty({ type: [SeatDto], description: 'Заброньовані місця в порядку запиту' })
   seats: SeatDto[];
 
   @ApiProperty({
@@ -26,5 +26,11 @@ export class SeatMapItemResponseDto {
   seat: number;
 
   @ApiProperty({ example: true, description: 'Чи зайняте місце на цьому сеансі' })
+  isBooked: boolean;
+}
+
+export interface ShowingSeatView {
+  row: number;
+  seat: number;
   isBooked: boolean;
 }

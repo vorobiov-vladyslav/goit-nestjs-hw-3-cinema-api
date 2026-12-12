@@ -1,22 +1,20 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsISO8601, IsInt, IsNotEmpty, IsString, Min } from 'class-validator';
+import { IsISO8601, IsInt, IsMongoId, Min } from 'class-validator';
 import { IsNotInPast } from '../../common/validators/is-not-in-past.validator';
 
 export class CreateShowingDto {
   @ApiProperty({
-    example: '0f8fad5b-d9cb-469f-a165-70867728950e',
-    description: 'Ідентифікатор фільму',
+    example: '507f1f77bcf86cd799439011',
+    description: 'ObjectId фільму (24 hex)',
   })
-  @IsString({ message: 'filmId must be a string' })
-  @IsNotEmpty({ message: 'filmId must not be empty' })
+  @IsMongoId({ message: 'filmId must be a valid ObjectId (24 hexadecimal characters)' })
   filmId: string;
 
   @ApiProperty({
-    example: '3f8a1c2e-9b7d-4a6f-8e1d-2c3b4a5d6e7f',
-    description: 'Ідентифікатор залу',
+    example: '507f1f77bcf86cd799439012',
+    description: 'ObjectId залу (24 hex)',
   })
-  @IsString({ message: 'hallId must be a string' })
-  @IsNotEmpty({ message: 'hallId must not be empty' })
+  @IsMongoId({ message: 'hallId must be a valid ObjectId (24 hexadecimal characters)' })
   hallId: string;
 
   @ApiProperty({

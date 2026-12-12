@@ -2,7 +2,7 @@ import { ApiProperty } from '@nestjs/swagger';
 import { SeatDto } from '../../common/dto/seat.dto';
 
 export class HallResponseDto {
-  @ApiProperty({ example: '3f8a1c2e-9b7d-4a6f-8e1d-2c3b4a5d6e7f', description: 'UUID залу' })
+  @ApiProperty({ example: '507f1f77bcf86cd799439012', description: 'ObjectId залу (24 hex)' })
   id: string;
 
   @ApiProperty({ example: 'Червона зала', description: 'Назва залу' })

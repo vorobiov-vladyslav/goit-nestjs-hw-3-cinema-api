@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""End-to-end smoke test for the Cinema API (checks every route and error code from the spec)."""
+"""End-to-end smoke test for the Cinema API (checks routes and error codes from the HW3 spec)."""
 import datetime
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
-import uuid
 
 BASE = os.environ.get('BASE_URL', 'http://localhost:3000')
-HALL_NAME = 'Smoke hall ' + str(uuid.uuid4())
+UNKNOWN_ID = '000000000000000000000000'
+BAD_ID = 'not-an-object-id'
+OBJECT_ID = re.compile(r'^[0-9a-f]{24}$')
+HALL_NAME = 'Smoke hall ' + os.urandom(4).hex()
 passed = []
 failed = []
+
 
 def call(method, path, body=None):
     url = BASE + path
@@ -36,6 +40,7 @@ def call(method, path, body=None):
         parsed = raw.decode(errors='replace')
     return status, parsed
 
+
 def check(label, condition, detail=''):
     if condition:
         passed.append(label)
@@ -44,20 +49,23 @@ def check(label, condition, detail=''):
         failed.append(f'{label} :: {detail}')
         print(f'  FAIL  {label}  {detail}')
 
+
 def expect_status(label, method, path, body, expected):
     status, data = call(method, path, body)
     check(label, status == expected, f'expected {expected}, got {status}: {str(data)[:300]}')
     return status, data
 
+
 def future_iso(days=30, hour=18):
     moment = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)
     return moment.replace(hour=hour, minute=30, second=0, microsecond=0).isoformat().replace('+00:00', 'Z')
 
+
 print('== Films ==')
 status, film = expect_status('POST /films -> 201', 'POST', '/films',
                              {'title': 'Inception', 'durationMinutes': 148, 'releaseYear': 2010}, 201)
-check('film has UUID id and fields',
-      isinstance(film, dict) and isinstance(film.get('id'), str) and len(film['id']) == 36
+check('film has ObjectId id and fields',
+      isinstance(film, dict) and isinstance(film.get('id'), str) and OBJECT_ID.match(film['id'])
       and film.get('title') == 'Inception' and film.get('durationMinutes') == 148
       and film.get('releaseYear') == 2010, str(film))
 film_id = film.get('id') if isinstance(film, dict) else ''
@@ -85,14 +93,17 @@ status, _ = expect_status('POST /films wrong type -> 400', 'POST', '/films',
                           {'title': 'Bad', 'durationMinutes': '148', 'releaseYear': 2020}, 400)
 status, _ = expect_status('POST /films negative duration -> 400', 'POST', '/films',
                           {'title': 'Bad', 'durationMinutes': -5, 'releaseYear': 2020}, 400)
-status, _ = expect_status('GET /films/:id unknown -> 404', 'GET', '/films/00000000-0000-4000-8000-000000000000', None, 404)
-status, _ = expect_status('PATCH /films/:id unknown -> 404', 'PATCH', '/films/00000000-0000-4000-8000-000000000000',
+status, _ = expect_status('GET /films/:id unknown -> 404', 'GET', f'/films/{UNKNOWN_ID}', None, 404)
+status, _ = expect_status('GET /films/:id malformed -> 400', 'GET', f'/films/{BAD_ID}', None, 400)
+status, _ = expect_status('PATCH /films/:id unknown -> 404', 'PATCH', f'/films/{UNKNOWN_ID}',
                           {'title': 'Ghost'}, 404)
 status, _ = expect_status('PATCH /films/:id wrong type -> 400', 'PATCH', f'/films/{film_id}', {'title': 42}, 400)
 
 status, _ = expect_status('PATCH /films/:id null title -> 400', 'PATCH', f'/films/{film_id}', {'title': None}, 400)
-status, _ = expect_status('PATCH /films/:id null durationMinutes -> 400', 'PATCH', f'/films/{film_id}', {'durationMinutes': None}, 400)
-status, _ = expect_status('PATCH /films/:id null releaseYear -> 400', 'PATCH', f'/films/{film_id}', {'releaseYear': None}, 400)
+status, _ = expect_status('PATCH /films/:id null durationMinutes -> 400', 'PATCH', f'/films/{film_id}',
+                          {'durationMinutes': None}, 400)
+status, _ = expect_status('PATCH /films/:id null releaseYear -> 400', 'PATCH', f'/films/{film_id}',
+                          {'releaseYear': None}, 400)
 
 print('== Halls ==')
 status, hall = expect_status('POST /halls -> 201', 'POST', '/halls',
@@ -112,7 +123,8 @@ status, _ = expect_status('POST /halls duplicate name -> 409', 'POST', '/halls',
                           {'name': HALL_NAME, 'rows': 2, 'seatsPerRow': 2}, 409)
 status, _ = expect_status('POST /halls rows=0 -> 400', 'POST', '/halls',
                           {'name': 'Zero', 'rows': 0, 'seatsPerRow': 5}, 400)
-status, _ = expect_status('GET /halls/:id unknown -> 404', 'GET', '/halls/00000000-0000-4000-8000-000000000000', None, 404)
+status, _ = expect_status('GET /halls/:id unknown -> 404', 'GET', f'/halls/{UNKNOWN_ID}', None, 404)
+status, _ = expect_status('GET /halls/:id malformed -> 400', 'GET', f'/halls/{BAD_ID}', None, 400)
 
 print('== Showings ==')
 showings = []
@@ -124,14 +136,22 @@ for offset_hours, index in ((0, 1), (3, 2)):
                                     {'filmId': film_id, 'hallId': hall_id, 'startsAt': starts, 'price': 12500}, 201)
     showings.append(showing)
 showing_id = showings[0].get('id') if showings and isinstance(showings[0], dict) else ''
+check('created showings omit seats/bookings and use ObjectId ids',
+      all(isinstance(item, dict) and OBJECT_ID.match(item.get('id', '')) and 'seats' not in item
+          and 'bookings' not in item for item in showings), str(showings)[:400])
 
 status, listing = expect_status('GET /showings -> 200', 'GET', f'/showings?filmId={film_id}', None, 200)
-check('GET /showings returns a page envelope', isinstance(listing, dict) and listing.get('total') == 2 and listing.get('page') == 1 and listing.get('limit') == 20, str(listing)[:200])
+check('GET /showings returns a page envelope',
+      isinstance(listing, dict) and listing.get('total') == 2 and listing.get('page') == 1
+      and listing.get('limit') == 20, str(listing)[:200])
 listing = listing.get('items', []) if isinstance(listing, dict) else []
 check('GET /showings items contain names instead of ids',
       isinstance(listing, list) and len(listing) >= 2
       and all({'filmTitle', 'hallName'} <= set(item) for item in listing)
       and listing[0].get('filmTitle') == 'Inception' and listing[0].get('hallName') == HALL_NAME,
+      str(listing)[:400])
+check('GET /showings items omit nested arrays',
+      isinstance(listing, list) and all('seats' not in item and 'bookings' not in item for item in listing),
       str(listing)[:400])
 check('GET /showings sorted by startsAt ascending',
       [item['startsAt'] for item in listing] == sorted(item['startsAt'] for item in listing),
@@ -146,10 +166,12 @@ by_date = by_date.get('items', []) if isinstance(by_date, dict) else []
 check('date filter returns sessions of that day', isinstance(by_date, list) and len(by_date) >= 2, str(by_date)[:200])
 status, _ = expect_status('GET /showings?date invalid -> 400', 'GET', '/showings?date=01.06.2027', None, 400)
 status, _ = expect_status('GET /showings?date impossible -> 400', 'GET', '/showings?date=2027-02-31', None, 400)
+status, _ = expect_status('GET /showings?filmId malformed -> 400', 'GET', f'/showings?filmId={BAD_ID}', None, 400)
 
 status, showing_one = expect_status('GET /showings/:id -> 200', 'GET', f'/showings/{showing_id}', None, 200)
-check('GET /showings/:id has filmTitle/hallName',
-      showing_one.get('filmTitle') == 'Inception' and showing_one.get('hallName') == HALL_NAME, str(showing_one))
+check('GET /showings/:id has filmTitle/hallName and no arrays',
+      showing_one.get('filmTitle') == 'Inception' and showing_one.get('hallName') == HALL_NAME
+      and 'seats' not in showing_one and 'bookings' not in showing_one, str(showing_one)[:300])
 
 status, seat_map = expect_status('GET /showings/:id/seats -> 200', 'GET', f'/showings/{showing_id}/seats', None, 200)
 check('seat map length = 15 and all free',
@@ -157,10 +179,10 @@ check('seat map length = 15 and all free',
       str(seat_map)[:200])
 
 status, _ = expect_status('POST /showings unknown film -> 400', 'POST', '/showings',
-                          {'filmId': '00000000-0000-4000-8000-000000000000', 'hallId': hall_id,
+                          {'filmId': UNKNOWN_ID, 'hallId': hall_id,
                            'startsAt': future_iso(), 'price': 12500}, 400)
 status, _ = expect_status('POST /showings unknown hall -> 400', 'POST', '/showings',
-                          {'filmId': film_id, 'hallId': '00000000-0000-4000-8000-000000000000',
+                          {'filmId': film_id, 'hallId': UNKNOWN_ID,
                            'startsAt': future_iso(), 'price': 12500}, 400)
 status, _ = expect_status('POST /showings invalid ISO -> 400', 'POST', '/showings',
                           {'filmId': film_id, 'hallId': hall_id, 'startsAt': '01.06.2027 18:30', 'price': 12500}, 400)
@@ -168,13 +190,18 @@ status, _ = expect_status('POST /showings in past -> 400', 'POST', '/showings',
                           {'filmId': film_id, 'hallId': hall_id, 'startsAt': '2020-01-01T10:00:00.000Z', 'price': 12500}, 400)
 status, _ = expect_status('POST /showings price float -> 400', 'POST', '/showings',
                           {'filmId': film_id, 'hallId': hall_id, 'startsAt': future_iso(), 'price': 12.5}, 400)
-status, _ = expect_status('GET /showings/:id unknown -> 404', 'GET', '/showings/00000000-0000-4000-8000-000000000000', None, 404)
+status, _ = expect_status('POST /showings malformed filmId -> 400', 'POST', '/showings',
+                          {'filmId': BAD_ID, 'hallId': hall_id, 'startsAt': future_iso(), 'price': 12500}, 400)
+status, _ = expect_status('GET /showings/:id unknown -> 404', 'GET', f'/showings/{UNKNOWN_ID}', None, 404)
+status, _ = expect_status('GET /showings/:id malformed -> 400', 'GET', f'/showings/{BAD_ID}', None, 400)
+status, _ = expect_status('GET /showings/:id/seats unknown -> 404', 'GET', f'/showings/{UNKNOWN_ID}/seats', None, 404)
+status, _ = expect_status('GET /showings/:id/seats malformed -> 400', 'GET', f'/showings/{BAD_ID}/seats', None, 400)
 
 print('== Bookings ==')
 status, booking = expect_status('POST /showings/:id/bookings -> 201', 'POST', f'/showings/{showing_id}/bookings',
                                 {'seats': [{'row': 1, 'seat': 2}, {'row': 1, 'seat': 3}]}, 201)
-check('booking has id, seats and totalPrice = price * count',
-      isinstance(booking, dict) and isinstance(booking.get('id'), str)
+check('booking has ObjectId id, seats and totalPrice = price * count',
+      isinstance(booking, dict) and isinstance(booking.get('id'), str) and OBJECT_ID.match(booking['id'])
       and booking.get('totalPrice') == 25000 and len(booking.get('seats') or []) == 2, str(booking))
 booking_id = booking.get('id') if isinstance(booking, dict) else ''
 
@@ -224,12 +251,17 @@ check('invalid seat payloads created no booking (e.g. seats:[[]])',
       isinstance(bookings_after_invalid, list) and len(bookings_after_invalid) == 1,
       str(bookings_after_invalid)[:200])
 status, _ = expect_status('POST booking unknown showing -> 404', 'POST',
-                          '/showings/00000000-0000-4000-8000-000000000000/bookings',
+                          f'/showings/{UNKNOWN_ID}/bookings',
                           {'seats': [{'row': 1, 'seat': 1}]}, 404)
+status, _ = expect_status('POST booking malformed showing -> 400', 'POST',
+                          f'/showings/{BAD_ID}/bookings',
+                          {'seats': [{'row': 1, 'seat': 1}]}, 400)
 status, _ = expect_status('GET bookings unknown showing -> 404', 'GET',
-                          '/showings/00000000-0000-4000-8000-000000000000/bookings', None, 404)
+                          f'/showings/{UNKNOWN_ID}/bookings', None, 404)
 status, _ = expect_status('DELETE booking unknown -> 404', 'DELETE',
-                          '/bookings/00000000-0000-4000-8000-000000000000', None, 404)
+                          f'/bookings/{UNKNOWN_ID}', None, 404)
+status, _ = expect_status('DELETE booking malformed -> 400', 'DELETE',
+                          f'/bookings/{BAD_ID}', None, 400)
 
 status, no_content = expect_status('DELETE booking -> 204', 'DELETE', f'/bookings/{booking_id}', None, 204)
 status, map_after_cancel = expect_status('GET /showings/:id/seats after cancel -> 200', 'GET',
@@ -238,12 +270,15 @@ check('cancelled booking frees seats', all(item['isBooked'] is False for item in
 status, empty_bookings = expect_status('GET /showings/:id/bookings after cancel -> 200', 'GET',
                                        f'/showings/{showing_id}/bookings', None, 200)
 check('bookings list is empty after cancel', empty_bookings == [], str(empty_bookings))
+status, _ = expect_status('DELETE booking again -> 404', 'DELETE', f'/bookings/{booking_id}', None, 404)
 
 print('== Deletes ==')
 status, _ = expect_status('DELETE film referenced by showing -> 409', 'DELETE', f'/films/{film_id}', None, 409)
 status, _ = expect_status('DELETE hall referenced by showing -> 409', 'DELETE', f'/halls/{hall_id}', None, 409)
-status, _ = expect_status('DELETE film unknown -> 404', 'DELETE', '/films/00000000-0000-4000-8000-000000000000', None, 404)
-status, _ = expect_status('DELETE hall unknown -> 404', 'DELETE', '/halls/00000000-0000-4000-8000-000000000000', None, 404)
+status, _ = expect_status('DELETE film unknown -> 404', 'DELETE', f'/films/{UNKNOWN_ID}', None, 404)
+status, _ = expect_status('DELETE hall unknown -> 404', 'DELETE', f'/halls/{UNKNOWN_ID}', None, 404)
+status, _ = expect_status('DELETE film malformed -> 400', 'DELETE', f'/films/{BAD_ID}', None, 400)
+status, _ = expect_status('DELETE hall malformed -> 400', 'DELETE', f'/halls/{BAD_ID}', None, 400)
 
 status, temp_film = expect_status('POST temp film -> 201', 'POST', '/films',
                                   {'title': 'Temp', 'durationMinutes': 80, 'releaseYear': 2024}, 201)
@@ -253,7 +288,7 @@ check('deleted film no longer in list',
       all(item['id'] != temp_film['id'] for item in films_after), str(films_after)[:300])
 
 status, temp_hall = expect_status('POST temp hall -> 201', 'POST', '/halls',
-                                  {'name': 'Temp hall', 'rows': 1, 'seatsPerRow': 1}, 201)
+                                  {'name': 'Temp hall ' + os.urandom(4).hex(), 'rows': 1, 'seatsPerRow': 1}, 201)
 status, _ = expect_status('DELETE unreferenced hall -> 204', 'DELETE', f'/halls/{temp_hall["id"]}', None, 204)
 
 print('== Swagger ==')

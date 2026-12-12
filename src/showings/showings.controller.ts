@@ -1,5 +1,5 @@
 import { ErrorResponseDto } from '../common/dto/error-response.dto';
-import { ShowingPageDto } from './dto/showing-page.dto';
+import { ParseObjectIdPipe } from '../common/object-id';
 import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
@@ -10,8 +10,8 @@ import {
 } from '@nestjs/swagger';
 import { CreateShowingDto } from './dto/create-showing.dto';
 import { GetShowingsQueryDto } from './dto/get-showings-query.dto';
+import { ShowingPageDto } from './dto/showing-page.dto';
 import { CreatedShowingResponseDto, ShowingResponseDto } from './dto/showing-response.dto';
-import { Showing, ShowingView } from './entities/showing.entity';
 import { ShowingsService } from './showings.service';
 
 @ApiTags('showings')
@@ -22,9 +22,9 @@ export class ShowingsController {
   @Post()
   @ApiCreatedResponse({ type: CreatedShowingResponseDto, description: 'Сеанс створено' })
   @ApiBadRequestResponse({ type: ErrorResponseDto,
-    description: 'Фільму або залу з переданим id немає; startsAt не ISO 8601 / у минулому; price не ціле додатне',
+    description: 'Фільму або залу з переданим id немає; startsAt не ISO 8601 / у минулому; price не ціле додатне; id не ObjectId',
   })
-  create(@Body() dto: CreateShowingDto): Promise<Showing> {
+  create(@Body() dto: CreateShowingDto): Promise<CreatedShowingResponseDto> {
     return this.showingsService.create(dto);
   }
 
@@ -33,15 +33,16 @@ export class ShowingsController {
     type: ShowingPageDto,
     description: 'Сторінка сеансів з назвами фільму й залу, total, page, limit',
   })
-  @ApiBadRequestResponse({ type: ErrorResponseDto, description: 'Некоректні date, page, limit або sort' })
+  @ApiBadRequestResponse({ type: ErrorResponseDto, description: 'Некоректні filmId, date, page, limit або sort' })
   findAll(@Query() query: GetShowingsQueryDto): Promise<ShowingPageDto> {
     return this.showingsService.findAll(query);
   }
 
   @Get(':id')
   @ApiOkResponse({ type: ShowingResponseDto, description: 'Знайдений сеанс' })
+  @ApiBadRequestResponse({ type: ErrorResponseDto, description: 'id не є ObjectId формату 24 hex' })
   @ApiNotFoundResponse({ type: ErrorResponseDto, description: 'Сеансу з таким id немає' })
-  findOne(@Param('id') id: string): Promise<ShowingView> {
+  findOne(@Param('id', ParseObjectIdPipe) id: string): Promise<ShowingResponseDto> {
     return this.showingsService.findOne(id);
   }
 }

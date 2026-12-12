@@ -1,7 +1,7 @@
 {
-  "name": "nestjs-hw-2-postgresql-ta-typeorm",
+  "name": "nestjs-hw-3-mongodb-mongoose",
   "version": "1.0.0",
-  "description": "Cinema booking API: NestJS, PostgreSQL and TypeORM (GoIT homework 2)",
+  "description": "Cinema booking API: NestJS, MongoDB and Mongoose (GoIT homework 3)",
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
@@ -13,26 +13,20 @@
     "test:e2e": "jest --config ./test/jest-e2e.json --runInBand",
     "test:watch": "jest --config ./test/jest-e2e.json --watch",
     "lint": "eslint \"{src,test}/**/*.ts\"",
-    "typeorm": "typeorm-ts-node-commonjs -d src/database/data-source.ts",
-    "migration:run": "npm run typeorm -- migration:run",
-    "migration:revert": "npm run typeorm -- migration:revert",
-    "migration:show": "npm run typeorm -- migration:show",
     "seed": "ts-node src/seed.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",
     "@nestjs/config": "^4.0.0",
     "@nestjs/core": "^11.0.0",
+    "@nestjs/mongoose": "^11.0.4",
     "@nestjs/platform-express": "^11.0.0",
     "@nestjs/swagger": "^11.0.0",
-    "@nestjs/typeorm": "^11.0.3",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.1",
-    "dotenv": "^18.0.10",
-    "pg": "^8.23.1",
+    "mongoose": "^9.13.4",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.1",
-    "typeorm": "^0.3.31"
+    "rxjs": "^7.8.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

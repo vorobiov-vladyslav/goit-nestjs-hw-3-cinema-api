@@ -1,7 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 
 export class FilmResponseDto {
-  @ApiProperty({ example: '0f8fad5b-d9cb-469f-a165-70867728950e', description: 'UUID фільму' })
+  @ApiProperty({ example: '507f1f77bcf86cd799439011', description: 'ObjectId фільму (24 hex)' })
   id: string;
 
   @ApiProperty({ example: 'Inception', description: 'Назва фільму' })

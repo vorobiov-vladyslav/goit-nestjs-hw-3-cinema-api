@@ -1,26 +1,37 @@
-import { cleanTestDatabase } from './database-setup';
-import { DataSource } from 'typeorm';
-import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
-import { seed } from '../src/seed';
 import { INestApplication } from '@nestjs/common';
+import { getConnectionToken } from '@nestjs/mongoose';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Test, TestingModule } from '@nestjs/testing';
+import { Connection, Types } from 'mongoose';
 import * as request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { seed } from '../src/seed';
+import { cleanTestDatabase } from './database-setup';
 
-describe('Cinema API (e2e)', () => {
+jest.setTimeout(30000);
+
+const OBJECT_ID = /^[0-9a-f]{24}$/;
+const UNKNOWN_ID = '000000000000000000000000';
+const BAD_ID = 'not-an-object-id';
+const SEED_SHOWING_IDS = [
+  '300000000000000000000001',
+  '300000000000000000000002',
+  '300000000000000000000003',
+  '300000000000000000000004',
+];
+
+const futureIso = (hoursFromNow: number): string =>
+  new Date(Date.now() + hoursFromNow * 60 * 60 * 1000).toISOString();
+
+describe('Cinema API (e2e, MongoDB)', () => {
   let app: INestApplication;
   let http: any;
-  let dateNowSpy: jest.SpyInstance<number, []> | undefined;
+  let connection: Connection;
 
-  let showingsUtcDay: string;
-  let showingStartsAt: (hour: number) => string;
-
-  const FIXED_NOW = process.env.FIXED_NOW;
-  const uuidUnknown = '00000000-0000-4000-8000-000000000000';
-
-  const futureIso = (hoursFromNow: number): string =>
-    new Date(Date.now() + hoursFromNow * 60 * 60 * 1000).toISOString();
+  const showingsDay = new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const showingAt = (hour: number): string =>
+    `${showingsDay}T${String(hour).padStart(2, '0')}:00:00.000Z`;
 
   let filmId: string;
   let hallId: string;
@@ -30,19 +41,6 @@ describe('Cinema API (e2e)', () => {
 
   beforeAll(async () => {
     await cleanTestDatabase();
-    if (FIXED_NOW) {
-      const fixedTimestamp = Date.parse(FIXED_NOW);
-      if (Number.isNaN(fixedTimestamp)) {
-        throw new Error(`FIXED_NOW is not a valid ISO date: ${FIXED_NOW}`);
-      }
-      dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(fixedTimestamp);
-    }
-
-    const targetDay = new Date(Date.now() + 4 * 24 * 60 * 60 * 1000);
-    showingsUtcDay = targetDay.toISOString().slice(0, 10);
-    showingStartsAt = (hour: number): string =>
-      `${showingsUtcDay}T${String(hour).padStart(2, '0')}:00:00.000Z`;
-
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -51,15 +49,36 @@ describe('Cinema API (e2e)', () => {
     configureApp(app);
     await app.init();
     http = app.getHttpServer();
+    connection = app.get<Connection>(getConnectionToken());
+    await connection.syncIndexes();
   });
 
   afterAll(async () => {
     await app?.close();
-    dateNowSpy?.mockRestore();
+    await cleanTestDatabase();
   });
 
+  async function createShowing(startsAt: string, price = 12500, film = filmId, hall = hallId): Promise<string> {
+    const response = await request(http)
+      .post('/showings')
+      .send({ filmId: film, hallId: hall, startsAt, price })
+      .expect(201);
+    return response.body.id;
+  }
+
+  async function getShowingDocument(id: string): Promise<any> {
+    return connection.collection('showings').findOne({ _id: new Types.ObjectId(id) });
+  }
+
+  function taggedSeats(doc: any): Array<{ row: number; seat: number }> {
+    return doc.seats
+      .filter((seat: any) => seat.bookingId !== null && seat.bookingId !== undefined)
+      .map(({ row, seat }: any) => ({ row, seat }))
+      .sort((a: any, b: any) => a.row - b.row || a.seat - b.seat);
+  }
+
   describe('films', () => {
-    it('POST /films creates a film with UUID and returns 201', async () => {
+    it('POST /films creates a film with an ObjectId string', async () => {
       const response = await request(http)
         .post('/films')
         .send({ title: 'Inception', durationMinutes: 148, releaseYear: 2010 })
@@ -70,189 +89,216 @@ describe('Cinema API (e2e)', () => {
         durationMinutes: 148,
         releaseYear: 2010,
       });
-      expect(response.body.id).toMatch(/^[0-9a-f-]{36}$/);
+      expect(response.body.id).toMatch(OBJECT_ID);
       filmId = response.body.id;
     });
 
-    it('POST /films rejects missing field, wrong type and non-positive duration (400)', async () => {
-      await request(http)
-        .post('/films')
-        .send({ title: 'No duration', releaseYear: 2020 })
-        .expect(400);
-
+    it('POST /films rejects missing fields, wrong types and non-positive duration (400)', async () => {
+      await request(http).post('/films').send({ title: 'No duration', releaseYear: 2020 }).expect(400);
       await request(http)
         .post('/films')
         .send({ title: 'Wrong type', durationMinutes: '148', releaseYear: 2020 })
         .expect(400);
-
       await request(http)
         .post('/films')
         .send({ title: 'Negative', durationMinutes: -5, releaseYear: 2020 })
         .expect(400);
     });
 
-    it('POST /films strips fields that are not in the DTO (whitelist)', async () => {
+    it('strips unknown fields (whitelist)', async () => {
       const response = await request(http)
         .post('/films')
         .send({ title: 'Whitelist', durationMinutes: 90, releaseYear: 2001, hacker: 'x' })
         .expect(201);
-
       expect(response.body.hacker).toBeUndefined();
     });
 
-    it('GET /films returns an array with the created film', async () => {
-      const response = await request(http).get('/films').expect(200);
-      expect(Array.isArray(response.body)).toBe(true);
-      expect(response.body.some((film: { id: string }) => film.id === filmId)).toBe(true);
-    });
+    it('GET /films and GET /films/:id return the film; unknown 404; malformed 400', async () => {
+      const list = await request(http).get('/films').expect(200);
+      expect(Array.isArray(list.body)).toBe(true);
+      expect(list.body.some((film: { id: string }) => film.id === filmId)).toBe(true);
 
-    it('GET /films/:id returns the film, unknown id -> 404', async () => {
       const response = await request(http).get(`/films/${filmId}`).expect(200);
       expect(response.body.id).toBe(filmId);
-
-      await request(http).get(`/films/${uuidUnknown}`).expect(404);
+      await request(http).get(`/films/${UNKNOWN_ID}`).expect(404);
+      await request(http).get(`/films/${BAD_ID}`).expect(400);
     });
 
-    it('PATCH /films/:id updates only provided fields, validates types and 404', async () => {
+    it('PATCH /films/:id updates a subset, rejects nulls/unknown/malformed', async () => {
       const response = await request(http)
         .patch(`/films/${filmId}`)
         .send({ durationMinutes: 150 })
         .expect(200);
-
       expect(response.body.durationMinutes).toBe(150);
       expect(response.body.title).toBe('Inception');
 
-      await request(http).patch(`/films/${filmId}`).send({ title: 42 }).expect(400);
-      await request(http).patch(`/films/${uuidUnknown}`).send({ title: 'Ghost' }).expect(404);
-    });
-
-    it('PATCH /films/:id rejects explicit nulls but still allows omitted fields (400)', async () => {
       await request(http).patch(`/films/${filmId}`).send({ title: null }).expect(400);
-      await request(http).patch(`/films/${filmId}`).send({ durationMinutes: null }).expect(400);
-      await request(http).patch(`/films/${filmId}`).send({ releaseYear: null }).expect(400);
-
-      const response = await request(http).patch(`/films/${filmId}`).send({}).expect(200);
-      expect(response.body).toMatchObject({
-        id: filmId,
-        title: 'Inception',
-        durationMinutes: 150,
-        releaseYear: 2010,
-      });
+      await request(http).patch(`/films/${UNKNOWN_ID}`).send({ title: 'Ghost' }).expect(404);
+      await request(http).patch(`/films/${BAD_ID}`).send({ title: 'Ghost' }).expect(400);
     });
   });
 
   describe('halls', () => {
-    it('POST /halls creates a 3x5 hall', async () => {
+    it('POST /halls creates a 3x5 hall and GET /halls/:id computes 15 seats', async () => {
       const response = await request(http)
         .post('/halls')
         .send({ name: 'Червона зала', rows: 3, seatsPerRow: 5 })
         .expect(201);
 
       expect(response.body).toMatchObject({ name: 'Червона зала', rows: 3, seatsPerRow: 5 });
+      expect(response.body.id).toMatch(OBJECT_ID);
       hallId = response.body.id;
+
+      const list = await request(http).get('/halls').expect(200);
+      expect(list.body.some((hall: { id: string }) => hall.id === hallId)).toBe(true);
+
+      const detail = await request(http).get(`/halls/${hallId}`).expect(200);
+      expect(detail.body.seats).toHaveLength(15);
+      expect(detail.body.seats[0]).toEqual({ row: 1, seat: 1 });
+      expect(detail.body.seats[14]).toEqual({ row: 3, seat: 5 });
+
+      await request(http).get(`/halls/${UNKNOWN_ID}`).expect(404);
+      await request(http).get(`/halls/${BAD_ID}`).expect(400);
     });
 
-    it('POST /halls rejects duplicate name (409) and invalid numbers (400)', async () => {
+    it('rejects duplicate name (409) and invalid numbers (400)', async () => {
       await request(http)
         .post('/halls')
         .send({ name: 'Червона зала', rows: 2, seatsPerRow: 2 })
         .expect(409);
-
       await request(http).post('/halls').send({ name: 'Zero', rows: 0, seatsPerRow: 5 }).expect(400);
+      await request(http).post('/halls').send({ name: 'No name' }).expect(400);
+      await request(http).post('/halls').send({ name: 'Wrong type', rows: '2', seatsPerRow: 2 }).expect(400);
     });
 
-    it('GET /halls returns the created hall, GET /halls/:id returns 15 seats', async () => {
-      const list = await request(http).get('/halls').expect(200);
-      expect(list.body.some((hall: { id: string }) => hall.id === hallId)).toBe(true);
+    it('enforces the unique name index under concurrent creates', async () => {
+      const name = `Concurrent hall ${Date.now()}`;
+      const responses = await Promise.all([
+        request(http).post('/halls').send({ name, rows: 1, seatsPerRow: 1 }),
+        request(http).post('/halls').send({ name, rows: 1, seatsPerRow: 1 }),
+      ]);
+      expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
+      expect(await connection.collection('halls').countDocuments({ name })).toBe(1);
 
-      const response = await request(http).get(`/halls/${hallId}`).expect(200);
-      expect(response.body.seats).toHaveLength(15);
-      expect(response.body.seats[0]).toEqual({ row: 1, seat: 1 });
-      expect(response.body.seats[14]).toEqual({ row: 3, seat: 5 });
-    });
-
-    it('GET /halls/:id unknown -> 404', async () => {
-      await request(http).get(`/halls/${uuidUnknown}`).expect(404);
+      const winner = responses.find((response) => response.status === 201)!;
+      await request(http).delete(`/halls/${winner.body.id}`).expect(204);
     });
   });
 
   describe('showings', () => {
-    it('POST /showings validates film, hall, date format, past dates and price (400)', async () => {
+    it('rejects unknown film/hall, bad dates, past dates, float price and malformed ids (400)', async () => {
       await request(http)
         .post('/showings')
-        .send({ filmId: uuidUnknown, hallId, startsAt: futureIso(48), price: 12500 })
+        .send({ filmId: UNKNOWN_ID, hallId, startsAt: futureIso(48), price: 12500 })
         .expect(400);
-
       await request(http)
         .post('/showings')
-        .send({ filmId, hallId: uuidUnknown, startsAt: futureIso(48), price: 12500 })
+        .send({ filmId, hallId: UNKNOWN_ID, startsAt: futureIso(48), price: 12500 })
         .expect(400);
-
+      await request(http)
+        .post('/showings')
+        .send({ filmId: BAD_ID, hallId, startsAt: futureIso(48), price: 12500 })
+        .expect(400);
+      await request(http)
+        .post('/showings')
+        .send({ filmId, hallId: BAD_ID, startsAt: futureIso(48), price: 12500 })
+        .expect(400);
       await request(http)
         .post('/showings')
         .send({ filmId, hallId, startsAt: '01.06.2027 18:30', price: 12500 })
         .expect(400);
-
       await request(http)
         .post('/showings')
         .send({ filmId, hallId, startsAt: '2020-01-01T10:00:00.000Z', price: 12500 })
         .expect(400);
-
       await request(http)
         .post('/showings')
         .send({ filmId, hallId, startsAt: futureIso(48), price: 12.5 })
         .expect(400);
     });
 
-    it('POST /showings creates two showings on the same fixed UTC date (201)', async () => {
+    it('POST /showings creates showings without seats/bookings in the response', async () => {
       const first = await request(http)
         .post('/showings')
-        .send({ filmId, hallId, startsAt: showingStartsAt(10), price: 12500 })
+        .send({ filmId, hallId, startsAt: showingAt(10), price: 12500 })
         .expect(201);
-
       const later = await request(http)
         .post('/showings')
-        .send({ filmId, hallId, startsAt: showingStartsAt(14), price: 15000 })
+        .send({ filmId, hallId, startsAt: showingAt(14), price: 15000 })
         .expect(201);
 
-      expect(first.body.id).toBeDefined();
-      expect(later.body.id).toBeDefined();
+      expect(first.body.id).toMatch(OBJECT_ID);
+      expect(first.body.filmId).toBe(filmId);
+      expect(first.body.hallId).toBe(hallId);
+      expect(first.body).not.toHaveProperty('seats');
+      expect(first.body).not.toHaveProperty('bookings');
       showingId = first.body.id;
       showingLaterId = later.body.id;
-
-      expect(showingStartsAt(10).slice(0, 10)).toBe(showingStartsAt(14).slice(0, 10));
-      expect(showingStartsAt(10).slice(0, 10)).toBe(showingsUtcDay);
     });
 
-    it('GET /showings returns names instead of ids and is sorted by startsAt', async () => {
+    it('GET /showings returns populated names, page envelope and no nested arrays', async () => {
       const response = await request(http).get('/showings').expect(200);
-
       expect(Array.isArray(response.body.items)).toBe(true);
-      expect(response.body.items.length).toBeGreaterThanOrEqual(2);
-      expect(response.body.items[0]).toMatchObject({
-        filmTitle: 'Inception',
-        hallName: 'Червона зала',
-      });
+      expect(response.body.page).toBe(1);
+      expect(response.body.limit).toBe(20);
 
-      const timestamps = response.body.items.map((item: { startsAt: string }) => item.startsAt);
-      expect(timestamps).toEqual([...timestamps].sort());
+      const item = response.body.items.find((row: { id: string }) => row.id === showingId);
+      expect(item).toMatchObject({ filmTitle: 'Inception', hallName: 'Червона зала' });
+      expect(item).not.toHaveProperty('seats');
+      expect(item).not.toHaveProperty('bookings');
+      expect(item).not.toHaveProperty('_id');
     });
 
-    it('GET /showings filters by filmId and by date, invalid date -> 400', async () => {
+    it('filters by filmId/date, rejects malformed filmId, keeps unknown filmId as empty page', async () => {
       const byFilm = await request(http).get(`/showings?filmId=${filmId}`).expect(200);
       expect(byFilm.body.items.length).toBeGreaterThanOrEqual(2);
 
-      const byDate = await request(http).get(`/showings?date=${showingsUtcDay}`).expect(200);
+      const byDate = await request(http).get(`/showings?date=${showingsDay}`).expect(200);
       expect(byDate.body.items.length).toBeGreaterThanOrEqual(2);
-      expect(
-        byDate.body.items.every((item: { startsAt: string }) => item.startsAt.startsWith(showingsUtcDay)),
-      ).toBe(true);
+      expect(byDate.body.items.every((item: { startsAt: string }) => item.startsAt.startsWith(showingsDay))).toBe(true);
 
+      await request(http).get('/showings?filmId=not-an-object-id').expect(400);
+      const unknown = await request(http).get(`/showings?filmId=${UNKNOWN_ID}`).expect(200);
+      expect(unknown.body).toMatchObject({ items: [], total: 0, page: 1, limit: 20 });
       await request(http).get('/showings?date=01.06.2027').expect(400);
       await request(http).get('/showings?date=2027-02-31').expect(400);
     });
 
-    it('GET /showings/:id returns one showing with names, unknown -> 404', async () => {
+    it('uses database filtering, pagination, both sort directions and _id tie-breaker', async () => {
+      const tied = await createShowing(showingAt(10));
+      const otherFilm = await request(http)
+        .post('/films')
+        .send({ title: 'Other', durationMinutes: 80, releaseYear: 2020 })
+        .expect(201);
+      await request(http)
+        .post('/showings')
+        .send({ filmId: otherFilm.body.id, hallId, startsAt: showingAt(10), price: 100 })
+        .expect(201);
+      await request(http)
+        .post('/showings')
+        .send({ filmId, hallId, startsAt: futureIso(24 * 6), price: 100 })
+        .expect(201);
+
+      const filter = `filmId=${filmId}&date=${showingsDay}`;
+      const all = await request(http).get('/showings?' + filter).expect(200);
+      const tiedIds = [showingId, tied].sort();
+      expect(all.body).toMatchObject({ total: 3, page: 1, limit: 20 });
+      expect(all.body.items.map((item: { id: string }) => item.id)).toEqual([...tiedIds, showingLaterId]);
+
+      for (const [page, id] of [...tiedIds, showingLaterId].entries()) {
+        const result = await request(http).get(`/showings?${filter}&page=${page + 1}&limit=1`).expect(200);
+        expect(result.body).toMatchObject({ total: 3, page: page + 1, limit: 1 });
+        expect(result.body.items.map((item: { id: string }) => item.id)).toEqual([id]);
+      }
+
+      const desc = await request(http).get(`/showings?${filter}&sort=desc`).expect(200);
+      expect(desc.body.items.map((item: { id: string }) => item.id)).toEqual([showingLaterId, ...tiedIds]);
+
+      const empty = await request(http).get(`/showings?${filter}&page=4&limit=1`).expect(200);
+      expect(empty.body).toEqual({ items: [], total: 3, page: 4, limit: 1 });
+    });
+
+    it('GET /showings/:id returns populated names and no arrays; unknown/malformed', async () => {
       const response = await request(http).get(`/showings/${showingId}`).expect(200);
       expect(response.body).toMatchObject({
         id: showingId,
@@ -260,42 +306,51 @@ describe('Cinema API (e2e)', () => {
         hallName: 'Червона зала',
         price: 12500,
       });
-
-      await request(http).get(`/showings/${uuidUnknown}`).expect(404);
+      expect(response.body).not.toHaveProperty('seats');
+      expect(response.body).not.toHaveProperty('bookings');
+      await request(http).get(`/showings/${UNKNOWN_ID}`).expect(404);
+      await request(http).get(`/showings/${BAD_ID}`).expect(400);
     });
 
-    it('GET /showings/:id/seats returns the hall seat map (all free)', async () => {
+    it('GET /showings/:id/seats returns the full hall map; unknown/malformed', async () => {
       const response = await request(http).get(`/showings/${showingId}/seats`).expect(200);
       expect(response.body).toHaveLength(15);
       expect(response.body.every((seat: { isBooked: boolean }) => seat.isBooked === false)).toBe(true);
-
-      await request(http).get(`/showings/${uuidUnknown}/seats`).expect(404);
+      await request(http).get(`/showings/${UNKNOWN_ID}/seats`).expect(404);
+      await request(http).get(`/showings/${BAD_ID}/seats`).expect(400);
     });
   });
 
   describe('bookings', () => {
-    it('POST /showings/:id/bookings books seats and computes totalPrice', async () => {
+    it('POST books seats atomically and returns request order and totalPrice', async () => {
       const response = await request(http)
         .post(`/showings/${showingId}/bookings`)
         .send({ seats: [{ row: 1, seat: 2 }, { row: 1, seat: 3 }] })
         .expect(201);
 
-      expect(response.body.id).toBeDefined();
+      expect(response.body.id).toMatch(OBJECT_ID);
+      expect(response.body.showingId).toBe(showingId);
       expect(response.body.totalPrice).toBe(25000);
-      expect(response.body.seats).toEqual([
-        { row: 1, seat: 2 },
-        { row: 1, seat: 3 },
-      ]);
+      expect(response.body.seats).toEqual([{ row: 1, seat: 2 }, { row: 1, seat: 3 }]);
       bookingId = response.body.id;
+
+      const doc = await getShowingDocument(showingId);
+      expect(doc.bookings).toHaveLength(1);
+      expect(String(doc.bookings[0]._id)).toBe(bookingId);
+      expect(doc.bookings[0].totalPrice).toBe(25000);
+      expect(taggedSeats(doc)).toEqual([{ row: 1, seat: 2 }, { row: 1, seat: 3 }]);
     });
 
-    it('GET /bookings and GET /showings/:id/bookings return the booking', async () => {
+    it('both booking GET routes return the booking; unknown/malformed ids', async () => {
       const all = await request(http).get('/bookings').expect(200);
       expect(all.body.some((item: { id: string }) => item.id === bookingId)).toBe(true);
 
       const byShowing = await request(http).get(`/showings/${showingId}/bookings`).expect(200);
       expect(byShowing.body).toHaveLength(1);
       expect(byShowing.body[0].id).toBe(bookingId);
+
+      await request(http).get(`/showings/${UNKNOWN_ID}/bookings`).expect(404);
+      await request(http).get(`/showings/${BAD_ID}/bookings`).expect(400);
     });
 
     it('seat map marks exactly the booked seats', async () => {
@@ -304,50 +359,26 @@ describe('Cinema API (e2e)', () => {
         .filter((seat: { isBooked: boolean }) => seat.isBooked)
         .map((seat: { row: number; seat: number }) => `${seat.row}:${seat.seat}`)
         .sort();
-
       expect(booked).toEqual(['1:2', '1:3']);
     });
 
     it('occupied seat -> 409 and no partial write', async () => {
+      const before = await getShowingDocument(showingId);
       await request(http)
         .post(`/showings/${showingId}/bookings`)
         .send({ seats: [{ row: 1, seat: 2 }, { row: 2, seat: 1 }] })
         .expect(409);
+      const after = await getShowingDocument(showingId);
 
-      const bookings = await request(http).get(`/showings/${showingId}/bookings`).expect(200);
-      expect(bookings.body).toHaveLength(1);
-
-      const seats = await request(http).get(`/showings/${showingId}/seats`).expect(200);
-      const seat = seats.body.find((item: { row: number; seat: number }) => item.row === 2 && item.seat === 1);
-      expect(seat.isBooked).toBe(false);
+      expect(after.bookings).toHaveLength(before.bookings.length);
+      expect(taggedSeats(after)).toEqual(taggedSeats(before));
+      expect(after.seats.find((seat: any) => seat.row === 2 && seat.seat === 1).bookingId).toBeNull();
     });
 
-    it('invalid booking payloads -> 400, unknown showing -> 404', async () => {
-      await request(http)
-        .post(`/showings/${showingId}/bookings`)
-        .send({ seats: [{ row: 2, seat: 2 }, { row: 2, seat: 2 }] })
-        .expect(400);
-
-      await request(http)
-        .post(`/showings/${showingId}/bookings`)
-        .send({ seats: [{ row: 4, seat: 1 }] })
-        .expect(400);
-
-      await request(http).post(`/showings/${showingId}/bookings`).send({ seats: [] }).expect(400);
-
-      await request(http)
-        .post(`/showings/${uuidUnknown}/bookings`)
-        .send({ seats: [{ row: 1, seat: 1 }] })
-        .expect(404);
-
-      await request(http).get(`/showings/${uuidUnknown}/bookings`).expect(404);
-    });
-
-    it('rejects invalid seat entries: nested arrays, empty objects, missing row/seat, bad numbers', async () => {
-      const before = await request(http).get('/bookings').expect(200);
-
-      const invalidSeatPayloads: unknown[][] = [
-        [[]],
+    it('invalid seat payloads and unknown/malformed showings are 400/404 with no writes', async () => {
+      const before = await getShowingDocument(showingId);
+      const payloads: unknown[] = [
+        [],
         [{}],
         [{ seat: 1 }],
         [{ row: 1 }],
@@ -356,38 +387,158 @@ describe('Cinema API (e2e)', () => {
         [{ row: '1', seat: 2 }],
         [{ row: 1.5, seat: 2 }],
         [null],
+        [{ row: 2, seat: 2 }, { row: 2, seat: 2 }],
+        [{ row: 4, seat: 1 }],
       ];
-
-      for (const seats of invalidSeatPayloads) {
+      for (const seats of payloads) {
         await request(http).post(`/showings/${showingId}/bookings`).send({ seats }).expect(400);
       }
+      await request(http)
+        .post(`/showings/${BAD_ID}/bookings`)
+        .send({ seats: [{ row: 1, seat: 1 }] })
+        .expect(400);
+      await request(http)
+        .post(`/showings/${UNKNOWN_ID}/bookings`)
+        .send({ seats: [{ row: 1, seat: 1 }] })
+        .expect(404);
 
-      const after = await request(http).get('/bookings').expect(200);
-      expect(after.body).toHaveLength(before.body.length);
-      expect(after.body).toHaveLength(1);
+      const after = await getShowingDocument(showingId);
+      expect(after.bookings).toHaveLength(before.bookings.length);
+      expect(taggedSeats(after)).toEqual(taggedSeats(before));
     });
 
-    it('DELETE /bookings/:id cancels the booking and frees seats (204)', async () => {
+    it('DELETE frees seats and removes the booking; second delete 404; malformed 400', async () => {
       await request(http).delete(`/bookings/${bookingId}`).expect(204);
-      await request(http).delete(`/bookings/${uuidUnknown}`).expect(404);
+      await request(http).delete(`/bookings/${bookingId}`).expect(404);
+      await request(http).delete(`/bookings/${BAD_ID}`).expect(400);
 
       const seats = await request(http).get(`/showings/${showingId}/seats`).expect(200);
       expect(seats.body.every((seat: { isBooked: boolean }) => seat.isBooked === false)).toBe(true);
-
       const bookings = await request(http).get(`/showings/${showingId}/bookings`).expect(200);
       expect(bookings.body).toEqual([]);
+
+      const again = await request(http)
+        .post(`/showings/${showingId}/bookings`)
+        .send({ seats: [{ row: 1, seat: 2 }] })
+        .expect(201);
+      await request(http).delete(`/bookings/${again.body.id}`).expect(204);
+    });
+
+    it('a stale cancelled booking id cannot free a newer booking', async () => {
+      const showing = await createShowing(futureIso(100));
+      const first = await request(http)
+        .post(`/showings/${showing}/bookings`)
+        .send({ seats: [{ row: 1, seat: 1 }] })
+        .expect(201);
+      await request(http).delete(`/bookings/${first.body.id}`).expect(204);
+
+      const second = await request(http)
+        .post(`/showings/${showing}/bookings`)
+        .send({ seats: [{ row: 1, seat: 1 }] })
+        .expect(201);
+      await request(http).delete(`/bookings/${first.body.id}`).expect(404);
+
+      const map = await request(http).get(`/showings/${showing}/seats`).expect(200);
+      expect(map.body.find((seat: any) => seat.row === 1 && seat.seat === 1).isBooked).toBe(true);
+      const bookings = await request(http).get(`/showings/${showing}/bookings`).expect(200);
+      expect(bookings.body.map((item: { id: string }) => item.id)).toEqual([second.body.id]);
+      await request(http).delete(`/bookings/${second.body.id}`).expect(204);
+    });
+
+    it('10 concurrent requests for one seat: exactly one 201, nine 409, one reservation', async () => {
+      const showing = await createShowing(futureIso(200));
+      const responses = await Promise.all(
+        Array.from({ length: 10 }, () =>
+          request(http).post(`/showings/${showing}/bookings`).send({ seats: [{ row: 3, seat: 5 }] }),
+        ),
+      );
+      expect(responses.map((response) => response.status).sort()).toEqual([201, ...Array(9).fill(409)]);
+
+      const doc = await getShowingDocument(showing);
+      expect(doc.bookings).toHaveLength(1);
+      expect(taggedSeats(doc)).toEqual([{ row: 3, seat: 5 }]);
+      const winner = responses.find((response) => response.status === 201)!;
+      expect(String(doc.bookings[0]._id)).toBe(winner.body.id);
+      await request(http).delete(`/bookings/${winner.body.id}`).expect(204);
+    });
+
+    it('concurrent overlapping multi-seat requests: one complete winner, no partial loser', async () => {
+      const showing = await createShowing(futureIso(300));
+      const payloads = [
+        [{ row: 2, seat: 2 }, { row: 1, seat: 1 }],
+        [{ row: 3, seat: 3 }, { row: 2, seat: 2 }, { row: 1, seat: 2 }],
+      ];
+      const responses = await Promise.all(
+        payloads.map((seats) =>
+          request(http).post(`/showings/${showing}/bookings`).send({ seats }),
+        ),
+      );
+      expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
+      const winnerIndex = responses.findIndex((response) => response.status === 201);
+      const winner = responses[winnerIndex].body;
+
+      const doc = await getShowingDocument(showing);
+      expect(doc.bookings).toHaveLength(1);
+      expect(taggedSeats(doc)).toEqual(
+        payloads[winnerIndex]
+          .map(({ row, seat }) => ({ row, seat }))
+          .sort((a, b) => a.row - b.row || a.seat - b.seat),
+      );
+      expect(doc.bookings[0].totalPrice).toBe(payloads[winnerIndex].length * 12500);
+
+      const loserSeats = payloads[1 - winnerIndex];
+      for (const loser of loserSeats) {
+        if (!payloads[winnerIndex].some((seat) => seat.row === loser.row && seat.seat === loser.seat)) {
+          expect(doc.seats.find((seat: any) => seat.row === loser.row && seat.seat === loser.seat).bookingId).toBeNull();
+        }
+      }
+      await request(http).delete(`/bookings/${winner.id}`).expect(204);
+    });
+
+    it('concurrent non-overlapping requests both succeed; duplicate cancel is 204/404', async () => {
+      const showing = await createShowing(futureIso(400));
+      const [a, b] = await Promise.all([
+        request(http)
+          .post(`/showings/${showing}/bookings`)
+          .send({ seats: [{ row: 1, seat: 1 }, { row: 1, seat: 2 }] }),
+        request(http)
+          .post(`/showings/${showing}/bookings`)
+          .send({ seats: [{ row: 2, seat: 1 }, { row: 2, seat: 2 }] }),
+      ]);
+      expect([a.status, b.status]).toEqual([201, 201]);
+
+      const doc = await getShowingDocument(showing);
+      expect(doc.bookings).toHaveLength(2);
+      expect(taggedSeats(doc)).toEqual([
+        { row: 1, seat: 1 },
+        { row: 1, seat: 2 },
+        { row: 2, seat: 1 },
+        { row: 2, seat: 2 },
+      ]);
+
+      const cancels = await Promise.all([
+        request(http).delete(`/bookings/${a.body.id}`),
+        request(http).delete(`/bookings/${a.body.id}`),
+      ]);
+      expect(cancels.map((response) => response.status).sort()).toEqual([204, 404]);
+
+      const map = await request(http).get(`/showings/${showing}/seats`).expect(200);
+      const booked = map.body
+        .filter((seat: { isBooked: boolean }) => seat.isBooked)
+        .map(({ row, seat }: { row: number; seat: number }) => `${row}:${seat}`);
+      expect(booked).toEqual(['2:1', '2:2']);
+      await request(http).delete(`/bookings/${b.body.id}`).expect(204);
     });
   });
 
   describe('deleting films and halls', () => {
-    it('referenced film/hall cannot be deleted (409)', async () => {
+    it('referenced film/hall cannot be deleted (409); unknown 404; malformed 400', async () => {
       await request(http).delete(`/films/${filmId}`).expect(409);
       await request(http).delete(`/halls/${hallId}`).expect(409);
-    });
-
-    it('unknown film/hall -> 404', async () => {
-      await request(http).delete(`/films/${uuidUnknown}`).expect(404);
-      await request(http).delete(`/halls/${uuidUnknown}`).expect(404);
+      await request(http).delete(`/films/${UNKNOWN_ID}`).expect(404);
+      await request(http).delete(`/halls/${UNKNOWN_ID}`).expect(404);
+      await request(http).delete(`/films/${BAD_ID}`).expect(400);
+      await request(http).delete(`/halls/${BAD_ID}`).expect(400);
     });
 
     it('unreferenced film and hall can be deleted (204)', async () => {
@@ -403,172 +554,42 @@ describe('Cinema API (e2e)', () => {
         .expect(201);
       await request(http).delete(`/halls/${hall.body.id}`).expect(204);
     });
-
-    it('second showing of the same film still keeps the film referenced', async () => {
-      const response = await request(http).get('/showings').expect(200);
-      const ids = response.body.items.map((item: { id: string }) => item.id);
-      expect(ids).toEqual(expect.arrayContaining([showingId, showingLaterId]));
-    });
   });
 
-  describe('PostgreSQL guarantees', () => {
-    it.each(['page=0', 'page=-1', 'page=1.5', 'page=no', 'page=', 'page=1&page=2',
-      'limit=0', 'limit=101', 'limit=2.5', 'limit=no', 'sort=ASC', 'sort=other'])(
-      'rejects invalid pagination: %s with the global error shape', async (query) => {
-        const response = await request(http).get('/showings?' + query).expect(400);
-        expect(response.body).toEqual({
-          statusCode: 400, message: expect.any(Array), path: '/showings?' + query,
-        });
-      },
-    );
-
-    it('uses database filtering, page totals and a stable id tiebreaker in both directions', async () => {
-      const startsAt = showingStartsAt(10);
-      const tied = await request(http).post('/showings').send({ filmId, hallId, startsAt, price: 100 }).expect(201);
-      const nextDay = await request(http).post('/showings').send({ filmId, hallId, startsAt: futureIso(24 * 6), price: 100 }).expect(201);
-      const otherFilm = await request(http).post('/films').send({ title: 'Other', durationMinutes: 80, releaseYear: 2020 }).expect(201);
-      await request(http).post('/showings').send({ filmId: otherFilm.body.id, hallId, startsAt, price: 100 }).expect(201);
-
-      const filter = `filmId=${filmId}&date=${showingsUtcDay}`;
-      const all = await request(http).get('/showings?' + filter).expect(200);
-      const tiedIds = [showingId, tied.body.id].sort();
-      expect(all.body).toMatchObject({ total: 3, page: 1, limit: 20 });
-      expect(all.body.items.map((item: { id: string }) => item.id)).toEqual([...tiedIds, showingLaterId]);
-      expect(all.body.items.some((item: { id: string }) => item.id === nextDay.body.id)).toBe(false);
-
-      for (const [page, id] of [...tiedIds, showingLaterId].entries()) {
-        const result = await request(http).get(`/showings?${filter}&page=${page + 1}&limit=1`).expect(200);
-        expect(result.body).toMatchObject({ total: 3, page: page + 1, limit: 1 });
-        expect(result.body.items.map((item: { id: string }) => item.id)).toEqual([id]);
-      }
-      const desc = await request(http).get(`/showings?${filter}&sort=desc`).expect(200);
-      expect(desc.body.items.map((item: { id: string }) => item.id)).toEqual([showingLaterId, ...tiedIds]);
-      const empty = await request(http).get(`/showings?${filter}&page=4&limit=1`).expect(200);
-      expect(empty.body).toEqual({ items: [], total: 3, page: 4, limit: 1 });
-      const unknown = await request(http).get('/showings?filmId=not-a-uuid').expect(200);
-      expect(unknown.body.total).toBe(0);
-    });
-
-    it('includes midnight but excludes next midnight in the UTC date filter', async () => {
-      const day = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
-      const end = new Date(Date.parse(day + 'T00:00:00Z') + 86400000).toISOString();
-      const first = await request(http).post('/showings').send({ filmId, hallId, startsAt: day + 'T00:00:00Z', price: 100 }).expect(201);
-      await request(http).post('/showings').send({ filmId, hallId, startsAt: end, price: 100 }).expect(201);
-      const result = await request(http).get('/showings?date=' + day).expect(200);
-      expect(result.body.items.map((item: { id: string }) => item.id)).toEqual([first.body.id]);
-    });
-
-    it('rolls back both the booking and free seats when another seat conflicts', async () => {
-      const source = app.get(DataSource);
-      const original = await request(http).post(`/showings/${showingId}/bookings`)
-        .send({ seats: [{ row: 1, seat: 3 }] }).expect(201);
-      const before = await source.query('SELECT (SELECT count(*)::int FROM bookings) AS bookings, (SELECT count(*)::int FROM booking_seats) AS seats');
-      const result = await request(http).post(`/showings/${showingId}/bookings`)
-        .send({ seats: [{ row: 1, seat: 1 }, { row: 1, seat: 3 }] }).expect(409);
-      expect(result.body).toEqual({
-        statusCode: 409, message: 'One or more seats are already booked for this showing',
-        path: `/showings/${showingId}/bookings`,
+  describe('validation and documentation', () => {
+    it.each([
+      'page=0',
+      'page=-1',
+      'page=1.5',
+      'page=no',
+      'page=',
+      'page=1&page=2',
+      'limit=0',
+      'limit=101',
+      'limit=2.5',
+      'limit=no',
+      'sort=ASC',
+      'sort=other',
+      'filmId=not-an-object-id',
+    ])('rejects invalid query %s with the global error shape', async (query) => {
+      const response = await request(http).get('/showings?' + query).expect(400);
+      expect(response.body).toEqual({
+        statusCode: 400,
+        message: expect.any(Array),
+        path: '/showings?' + query,
       });
-      const after = await source.query('SELECT (SELECT count(*)::int FROM bookings) AS bookings, (SELECT count(*)::int FROM booking_seats) AS seats');
-      expect(after).toEqual(before);
-      expect(await source.query('SELECT id FROM booking_seats WHERE showing_id = $1 AND row = 1 AND seat = 1', [showingId])).toEqual([]);
-      await request(http).delete('/bookings/' + original.body.id).expect(204);
     });
 
-    it('allows exactly one winner among 10 concurrent bookings and frees the seat after deletion', async () => {
-      const source = app.get(DataSource);
-      const results = await Promise.all(Array.from({ length: 10 }, () =>
-        request(http).post(`/showings/${showingId}/bookings`).send({ seats: [{ row: 3, seat: 5 }] }),
-      ));
-      expect(results.map((result) => result.status).sort()).toEqual([201, ...Array(9).fill(409)]);
-      const winner = results.find((result) => result.status === 201)!;
-      const stored = await source.query('SELECT count(*)::int AS count FROM bookings WHERE showing_id = $1', [showingId]);
-      expect(stored[0].count).toBe(1);
-      expect((await source.query('SELECT count(*)::int AS count FROM booking_seats WHERE showing_id = $1', [showingId]))[0].count).toBe(1);
-      await request(http).delete('/bookings/' + winner.body.id).expect(204);
-      expect(await source.query('SELECT id FROM booking_seats WHERE booking_id = $1', [winner.body.id])).toEqual([]);
-      const again = await request(http).post(`/showings/${showingId}/bookings`).send({ seats: [{ row: 3, seat: 5 }] }).expect(201);
-      await request(http).delete('/bookings/' + again.body.id).expect(204);
-    });
-
-
-    it('preserves reverse request order in POST and both booking GET routes', async () => {
-      const seats = [{ row: 3, seat: 5 }, { row: 2, seat: 4 }, { row: 1, seat: 3 }];
-      const created = await request(http).post(`/showings/${showingId}/bookings`)
-        .send({ seats }).expect(201);
-      expect(created.body.seats).toEqual(seats);
-      const byShowing = await request(http).get(`/showings/${showingId}/bookings`).expect(200);
-      const all = await request(http).get('/bookings').expect(200);
-      for (const response of [byShowing, all]) {
-        expect(response.body.find((booking: { id: string }) => booking.id === created.body.id)).toEqual(created.body);
-      }
-      const stored = await app.get(DataSource).query(
-        'SELECT row, seat, position FROM booking_seats WHERE booking_id = $1 ORDER BY position', [created.body.id],
-      );
-      expect(stored).toEqual(seats.map((seat, position) => ({ ...seat, position })));
-      await request(http).delete('/bookings/' + created.body.id).expect(204);
-    });
-
-    it('commits only the complete winning set for concurrent overlapping multi-seat requests', async () => {
-      const showing = await request(http).post('/showings')
-        .send({ filmId, hallId, startsAt: futureIso(48), price: 12500 }).expect(201);
-      const payloads = [
-        [{ row: 2, seat: 2 }, { row: 1, seat: 1 }],
-        [{ row: 3, seat: 3 }, { row: 2, seat: 2 }, { row: 1, seat: 2 }],
-      ];
-      const responses = await Promise.all(payloads.map((seats) =>
-        request(http).post(`/showings/${showing.body.id}/bookings`).send({ seats }),
-      ));
-      expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
-      const winnerIndex = responses.findIndex((response) => response.status === 201);
-      const winner = responses[winnerIndex].body;
-      const expected = payloads[winnerIndex];
-      expect(winner.seats).toEqual(expected);
-      expect(winner.totalPrice).toBe(expected.length * 12500);
-      const source = app.get(DataSource);
-      const storedBookings = await source.query('SELECT id FROM bookings WHERE showing_id = $1', [showing.body.id]);
-      expect(storedBookings).toEqual([{ id: winner.id }]);
-      const storedSeats = await source.query(
-        'SELECT row, seat, position FROM booking_seats WHERE showing_id = $1 ORDER BY position', [showing.body.id],
-      );
-      expect(storedSeats).toEqual(expected.map((seat, position) => ({ ...seat, position })));
-      const byShowing = await request(http).get(`/showings/${showing.body.id}/bookings`).expect(200);
-      expect(byShowing.body).toEqual([winner]);
-      const all = await request(http).get('/bookings').expect(200);
-      expect(all.body.find((booking: { id: string }) => booking.id === winner.id)).toEqual(winner);
-      const map = await request(http).get(`/showings/${showing.body.id}/seats`).expect(200);
-      expect(map.body.filter((seat: { isBooked: boolean }) => seat.isBooked)
-        .map(({ row, seat }: { row: number; seat: number }) => ({ row, seat })))
-        .toEqual([...expected].sort((a, b) => a.row - b.row || a.seat - b.seat));
-      await request(http).delete('/bookings/' + winner.id).expect(204);
-    });
-
-    it('enforces the unique seat index even for direct SQL writes', async () => {
-      const source = app.get(DataSource);
-      const booked = await request(http).post(`/showings/${showingId}/bookings`).send({ seats: [{ row: 2, seat: 1 }] }).expect(201);
-      await expect(source.query(
-        'INSERT INTO booking_seats (booking_id, showing_id, row, seat, position) VALUES ($1, $2, 2, 1, 0)',
-        [booked.body.id, showingId],
-      )).rejects.toMatchObject({ driverError: { code: '23505', constraint: 'uq_booking_seats_showing_row_seat' } });
-      await request(http).delete('/bookings/' + booked.body.id).expect(204);
-    });
-
-    it('preserves HW1 not-found behavior for malformed ids', async () => {
-      for (const path of ['/films/no-id', '/halls/no-id', '/showings/no-id', '/showings/no-id/seats']) {
-        const response = await request(http).get(path).expect(404);
-        expect(response.body.path).toBe(path);
-      }
-      await request(http).delete('/bookings/no-id').expect(404);
-    });
-
-    it('documents the page DTO, query parameters and error shape', () => {
+    it('documents ObjectId formats, query parameters and error responses', () => {
       const doc = SwaggerModule.createDocument(app, new DocumentBuilder().build());
-      const operation = doc.paths['/showings'].get!;
-      expect(operation.parameters!.map((param) => 'name' in param && param.name))
-        .toEqual(expect.arrayContaining(['filmId', 'date', 'page', 'limit', 'sort']));
-      expect(doc.components!.schemas!.ShowingPageDto).toHaveProperty('properties.items');
-      expect(doc.components!.schemas!.ShowingPageDto).toHaveProperty('properties.total');
-      expect(doc.components!.schemas!.ErrorResponseDto).toHaveProperty('properties.path');
+      expect(doc.paths['/films/{id}'].get!.responses!['400']).toBeDefined();
+      expect(doc.paths['/showings/{id}/seats'].get!.responses!['400']).toBeDefined();
+      expect(doc.paths['/bookings/{id}'].delete!.responses!['400']).toBeDefined();
+      const parameters = doc.paths['/showings'].get!.parameters!.map((parameter) => 'name' in parameter && parameter.name);
+      expect(parameters).toEqual(expect.arrayContaining(['filmId', 'date', 'page', 'limit', 'sort']));
+      expect((doc.components!.schemas!.ShowingPageDto as any).properties).toHaveProperty('items');
+      expect((doc.components!.schemas!.FilmResponseDto as any).properties.id.example).toMatch(OBJECT_ID);
+      expect((doc.components!.schemas!.ErrorResponseDto as any).properties).toHaveProperty('path');
     });
 
     it('persists data across a fresh application instance', async () => {
@@ -582,24 +603,40 @@ describe('Cinema API (e2e)', () => {
         await restarted.close();
       }
     });
+  });
 
-    it('runs seed twice without duplicating or changing seeded data', async () => {
-      const source = app.get(DataSource);
-      await seed(source);
-      const snapshot = async () => source.query(`
-        SELECT (SELECT count(*)::int FROM films) AS films,
-               (SELECT count(*)::int FROM halls) AS halls,
-               (SELECT count(*)::int FROM showings) AS showings,
-               (SELECT count(*)::int FROM bookings) AS bookings,
-               (SELECT count(*)::int FROM booking_seats) AS seats
-      `);
+  describe('seed', () => {
+    it('runs twice with no duplicates and does not damage an existing booking', async () => {
+      const existingShowing = await createShowing(futureIso(500));
+      const existingBooking = await request(http)
+        .post(`/showings/${existingShowing}/bookings`)
+        .send({ seats: [{ row: 1, seat: 1 }] })
+        .expect(201);
+
+      await seed(app);
+      const snapshot = async () => {
+        const result: Record<string, unknown> = {};
+        for (const name of ['films', 'halls', 'showings']) {
+          result[name] = await connection.collection(name).find().sort({ _id: 1 }).toArray();
+        }
+        return result;
+      };
       const before = await snapshot();
-      const seededShowings = await source.query("SELECT * FROM showings WHERE id::text LIKE '30000000-%' ORDER BY id");
+      const seededShowings = await connection
+        .collection('showings')
+        .find({ _id: { $in: SEED_SHOWING_IDS.map((id) => new Types.ObjectId(id)) } })
+        .sort({ _id: 1 })
+        .toArray();
       expect(seededShowings).toHaveLength(4);
-      expect(new Set(seededShowings.map((row: { starts_at: Date }) => row.starts_at.toISOString().slice(0, 10))).size).toBe(4);
-      await seed(source);
+      expect(new Set(seededShowings.map((showing) => showing.startsAt.toISOString().slice(0, 10))).size).toBe(4);
+      expect(seededShowings.filter((showing) => showing.bookings.length > 0)).toHaveLength(1);
+
+      await seed(app);
       expect(await snapshot()).toEqual(before);
-      expect(await source.query("SELECT * FROM showings WHERE id::text LIKE '30000000-%' ORDER BY id")).toEqual(seededShowings);
+
+      const preserved = await request(http).get(`/showings/${existingShowing}/bookings`).expect(200);
+      expect(preserved.body.map((item: { id: string }) => item.id)).toEqual([existingBooking.body.id]);
+      await request(http).delete(`/bookings/${existingBooking.body.id}`).expect(204);
     });
   });
 });

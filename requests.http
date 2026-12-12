@@ -1,5 +1,6 @@
 @host = http://localhost:3000
-@unknownId = 00000000-0000-4000-8000-000000000000
+@unknownId = 000000000000000000000000
+@badId = not-an-object-id
 @futureDate = {{$datetime "YYYY-MM-DD" 7 d}}
 @nextDate = {{$datetime "YYYY-MM-DD" 8 d}}
 
@@ -34,7 +35,7 @@ POST {{host}}/halls
 Content-Type: application/json
 
 {
-  "name": "HW2 demo {{$timestamp}}",
+  "name": "HW3 demo {{$timestamp}}",
   "rows": 3,
   "seatsPerRow": 5
 }
@@ -81,13 +82,16 @@ GET {{host}}/showings?date={{futureDate}}
 ### 13. Обидва фільтри разом
 GET {{host}}/showings?filmId={{createFilm.response.body.id}}&date={{futureDate}}
 
-### 14. Один сеанс
+### 14. ПОМИЛКА 400: filmId не ObjectId
+GET {{host}}/showings?filmId={{badId}}
+
+### 15. Один сеанс
 GET {{host}}/showings/{{createShowing.response.body.id}}
 
-### 15. Схема місць до бронювання (усі місця вільні)
+### 16. Схема місць до бронювання (усі місця вільні)
 GET {{host}}/showings/{{createShowing.response.body.id}}/seats
 
-### 16. Забронювати два місця (1 ряд, місця 2 і 3)
+### 17. Забронювати два місця (1 ряд, місця 2 і 3)
 # @name createBooking
 POST {{host}}/showings/{{createShowing.response.body.id}}/bookings
 Content-Type: application/json
@@ -99,16 +103,16 @@ Content-Type: application/json
   ]
 }
 
-### 17. Масив усіх бронювань
+### 18. Масив усіх бронювань
 GET {{host}}/bookings
 
-### 18. Бронювання конкретного сеансу
+### 19. Бронювання конкретного сеансу
 GET {{host}}/showings/{{createShowing.response.body.id}}/bookings
 
-### 19. Схема місць після бронювання (місця 1/2 і 1/3 зайняті)
+### 20. Схема місць після бронювання (місця 1/2 і 1/3 зайняті)
 GET {{host}}/showings/{{createShowing.response.body.id}}/seats
 
-### 20. ПОМИЛКА 409: спроба забронювати вже зайняте місце
+### 21. ПОМИЛКА 409: спроба забронювати вже зайняте місце
 POST {{host}}/showings/{{createShowing.response.body.id}}/bookings
 Content-Type: application/json
 
@@ -119,13 +123,19 @@ Content-Type: application/json
   ]
 }
 
-### 21. Скасувати бронювання
+### 22. Скасувати бронювання
 DELETE {{host}}/bookings/{{createBooking.response.body.id}}
 
-### 22. Схема місць після скасування (місця знову вільні)
+### 23. Схема місць після скасування (місця знову вільні)
 GET {{host}}/showings/{{createShowing.response.body.id}}/seats
 
-### 23. ПОМИЛКА 400: створити фільм без обов'язкового поля
+### 24. ПОМИЛКА 404: повторно скасувати те саме бронювання
+DELETE {{host}}/bookings/{{createBooking.response.body.id}}
+
+### 25. ПОМИЛКА 400: некоректний ObjectId бронювання
+DELETE {{host}}/bookings/{{badId}}
+
+### 26. ПОМИЛКА 400: створити фільм без обов'язкового поля
 POST {{host}}/films
 Content-Type: application/json
 
@@ -134,7 +144,7 @@ Content-Type: application/json
   "releaseYear": 2020
 }
 
-### 24. ПОМИЛКА 400: неправильний тип поля
+### 27. ПОМИЛКА 400: неправильний тип поля фільму
 POST {{host}}/films
 Content-Type: application/json
 
@@ -144,7 +154,7 @@ Content-Type: application/json
   "releaseYear": 2020
 }
 
-### 25. ПОМИЛКА 400: durationMinutes не додатне
+### 28. ПОМИЛКА 400: durationMinutes не додатне
 POST {{host}}/films
 Content-Type: application/json
 
@@ -154,10 +164,10 @@ Content-Type: application/json
   "releaseYear": 2020
 }
 
-### 26. ПОМИЛКА 404: неіснуючий фільм
+### 29. ПОМИЛКА 404: неіснуючий фільм (валідний ObjectId)
 GET {{host}}/films/{{unknownId}}
 
-### 27. ПОМИЛКА 400: оновити фільм неправильним типом поля
+### 30. ПОМИЛКА 400: оновити фільм неправильним типом поля
 PATCH {{host}}/films/{{createFilm.response.body.id}}
 Content-Type: application/json
 
@@ -165,23 +175,7 @@ Content-Type: application/json
   "title": 42
 }
 
-### 28. ПОМИЛКА 400: явний null у PATCH фільма — title
-PATCH {{host}}/films/{{createFilm.response.body.id}}
-Content-Type: application/json
-
-{
-  "title": null
-}
-
-### 29. ПОМИЛКА 400: явний null у PATCH фільма — durationMinutes
-PATCH {{host}}/films/{{createFilm.response.body.id}}
-Content-Type: application/json
-
-{
-  "durationMinutes": null
-}
-
-### 30. ПОМИЛКА 400: явний null у PATCH фільма — releaseYear
+### 31. ПОМИЛКА 400: явний null у PATCH фільма
 PATCH {{host}}/films/{{createFilm.response.body.id}}
 Content-Type: application/json
 
@@ -189,7 +183,7 @@ Content-Type: application/json
   "releaseYear": null
 }
 
-### 31. ПОМИЛКА 404: оновити неіснуючий фільм
+### 32. ПОМИЛКА 404: оновити неіснуючий фільм
 PATCH {{host}}/films/{{unknownId}}
 Content-Type: application/json
 
@@ -197,7 +191,10 @@ Content-Type: application/json
   "title": "Ghost film"
 }
 
-### 32. ПОМИЛКА 409: зал з такою назвою вже існує
+### 33. ПОМИЛКА 400: некоректний ObjectId фільму
+GET {{host}}/films/{{badId}}
+
+### 34. ПОМИЛКА 409: зал з такою назвою вже існує
 POST {{host}}/halls
 Content-Type: application/json
 
@@ -207,7 +204,7 @@ Content-Type: application/json
   "seatsPerRow": 2
 }
 
-### 33. ПОМИЛКА 400: кількість рядів не ціле додатне
+### 35. ПОМИЛКА 400: кількість рядів не ціле додатне
 POST {{host}}/halls
 Content-Type: application/json
 
@@ -217,7 +214,7 @@ Content-Type: application/json
   "seatsPerRow": 5
 }
 
-### 34. ПОМИЛКА 400: створити зал без обов'язкового поля (немає name)
+### 36. ПОМИЛКА 400: створити зал без обов'язкового поля (немає name)
 POST {{host}}/halls
 Content-Type: application/json
 
@@ -226,7 +223,7 @@ Content-Type: application/json
   "seatsPerRow": 2
 }
 
-### 35. ПОМИЛКА 400: неправильний тип поля залу (rows — рядок, а не число)
+### 37. ПОМИЛКА 400: неправильний тип поля залу (rows — рядок)
 POST {{host}}/halls
 Content-Type: application/json
 
@@ -236,10 +233,13 @@ Content-Type: application/json
   "seatsPerRow": 2
 }
 
-### 36. ПОМИЛКА 404: неіснуючий зал
+### 38. ПОМИЛКА 404: неіснуючий зал
 GET {{host}}/halls/{{unknownId}}
 
-### 37. ПОМИЛКА 400: фільму з переданим filmId немає
+### 39. ПОМИЛКА 400: некоректний ObjectId залу
+GET {{host}}/halls/{{badId}}
+
+### 40. ПОМИЛКА 400: фільму з переданим filmId немає
 POST {{host}}/showings
 Content-Type: application/json
 
@@ -250,7 +250,7 @@ Content-Type: application/json
   "price": 12500
 }
 
-### 38. ПОМИЛКА 400: залу з переданим hallId немає
+### 41. ПОМИЛКА 400: залу з переданим hallId немає
 POST {{host}}/showings
 Content-Type: application/json
 
@@ -261,7 +261,7 @@ Content-Type: application/json
   "price": 12500
 }
 
-### 39. ПОМИЛКА 400: startsAt не ISO 8601
+### 42. ПОМИЛКА 400: startsAt не ISO 8601
 POST {{host}}/showings
 Content-Type: application/json
 
@@ -272,7 +272,7 @@ Content-Type: application/json
   "price": 12500
 }
 
-### 40. ПОМИЛКА 400: startsAt у минулому
+### 43. ПОМИЛКА 400: startsAt у минулому
 POST {{host}}/showings
 Content-Type: application/json
 
@@ -283,7 +283,7 @@ Content-Type: application/json
   "price": 12500
 }
 
-### 41. ПОМИЛКА 400: price не ціле додатне
+### 44. ПОМИЛКА 400: price не ціле додатне
 POST {{host}}/showings
 Content-Type: application/json
 
@@ -294,27 +294,41 @@ Content-Type: application/json
   "price": 12.5
 }
 
-### 42. ПОМИЛКА 400: date не у форматі YYYY-MM-DD
-GET {{host}}/showings?date=01.06.2027
-
-### 43. ПОМИЛКА 400: date — нереальна календарна дата
-GET {{host}}/showings?date=2027-02-31
-
-### 44. ПОМИЛКА 404: неіснуючий сеанс
-GET {{host}}/showings/{{unknownId}}
-
-### 45. ПОМИЛКА 404: схема місць неіснуючого сеансу
-GET {{host}}/showings/{{unknownId}}/seats
-
-### 46. ПОМИЛКА 404: бронювання неіснуючого сеансу
-POST {{host}}/showings/{{unknownId}}/bookings
+### 45. ПОМИЛКА 400: некоректний filmId сеансу
+POST {{host}}/showings
 Content-Type: application/json
 
 {
-  "seats": [{ "row": 1, "seat": 1 }]
+  "filmId": "{{badId}}",
+  "hallId": "{{createHall.response.body.id}}",
+  "startsAt": "{{nextDate}}T18:30:00.000Z",
+  "price": 12500
 }
 
-### 47. ПОМИЛКА 400: порожній масив seats
+### 46. ПОМИЛКА 400: некоректний hallId сеансу
+POST {{host}}/showings
+Content-Type: application/json
+
+{
+  "filmId": "{{createFilm.response.body.id}}",
+  "hallId": "{{badId}}",
+  "startsAt": "{{nextDate}}T18:30:00.000Z",
+  "price": 12500
+}
+
+### 47. ПОМИЛКА 400: date не у форматі YYYY-MM-DD
+GET {{host}}/showings?date=01.06.2027
+
+### 48. ПОМИЛКА 400: date — нереальна календарна дата
+GET {{host}}/showings?date=2027-02-31
+
+### 49. ПОМИЛКА 404: неіснуючий сеанс
+GET {{host}}/showings/{{unknownId}}
+
+### 50. ПОМИЛКА 404: схема місць неіснуючого сеансу
+GET {{host}}/showings/{{unknownId}}/seats
+
+### 51. ПОМИЛКА 400: порожній масив seats
 POST {{host}}/showings/{{createShowing.response.body.id}}/bookings
 Content-Type: application/json
 
@@ -322,7 +336,7 @@ Content-Type: application/json
   "seats": []
 }
 
-### 48. ПОМИЛКА 400: те саме місце двічі в запиті
+### 52. ПОМИЛКА 400: те саме місце двічі в запиті
 POST {{host}}/showings/{{createShowing.response.body.id}}/bookings
 Content-Type: application/json
 
@@ -333,7 +347,7 @@ Content-Type: application/json
   ]
 }
 
-### 49. ПОМИЛКА 400: місце поза межами залу (ряд 4 при rows = 3)
+### 53. ПОМИЛКА 400: місце поза межами залу (ряд 4 при rows = 3)
 POST {{host}}/showings/{{createShowing.response.body.id}}/bookings
 Content-Type: application/json
 
@@ -341,27 +355,23 @@ Content-Type: application/json
   "seats": [{ "row": 4, "seat": 1 }]
 }
 
-### 50. ПОМИЛКА 400: у місці бронювання відсутнє поле row
+### 54. ПОМИЛКА 400: у місці бронювання відсутнє поле row
 POST {{host}}/showings/{{createShowing.response.body.id}}/bookings
 Content-Type: application/json
 
 {
-  "seats": [
-    { "seat": 1 }
-  ]
+  "seats": [{ "seat": 1 }]
 }
 
-### 51. ПОМИЛКА 400: у місці бронювання відсутнє поле seat
+### 55. ПОМИЛКА 400: у місці бронювання відсутнє поле seat
 POST {{host}}/showings/{{createShowing.response.body.id}}/bookings
 Content-Type: application/json
 
 {
-  "seats": [
-    { "row": 1 }
-  ]
+  "seats": [{ "row": 1 }]
 }
 
-### 52. ПОМИЛКА 400: елемент seats — вкладений масив ([[]])
+### 56. ПОМИЛКА 400: елемент seats — вкладений масив
 POST {{host}}/showings/{{createShowing.response.body.id}}/bookings
 Content-Type: application/json
 
@@ -369,7 +379,7 @@ Content-Type: application/json
   "seats": [ [] ]
 }
 
-### 53. ПОМИЛКА 400: елемент seats — порожній об'єкт ([{}])
+### 57. ПОМИЛКА 400: елемент seats — порожній об'єкт
 POST {{host}}/showings/{{createShowing.response.body.id}}/bookings
 Content-Type: application/json
 
@@ -377,45 +387,47 @@ Content-Type: application/json
   "seats": [ {} ]
 }
 
-### 54. ПОМИЛКА 400: некоректний номер місця (row = 0)
+### 58. ПОМИЛКА 400: некоректний номер місця (row = 0)
 POST {{host}}/showings/{{createShowing.response.body.id}}/bookings
 Content-Type: application/json
 
 {
-  "seats": [
-    { "row": 0, "seat": 1 }
-  ]
+  "seats": [{ "row": 0, "seat": 1 }]
 }
 
-### 55. ПОМИЛКА 400: номери місця мають бути числами (row — рядок)
+### 59. ПОМИЛКА 400: номери місця мають бути числами (row — рядок)
 POST {{host}}/showings/{{createShowing.response.body.id}}/bookings
 Content-Type: application/json
 
 {
-  "seats": [
-    { "row": "1", "seat": 2 }
-  ]
+  "seats": [{ "row": "1", "seat": 2 }]
 }
 
-### 56. ПОМИЛКА 404: бронювання неіснуючого сеансу (GET)
+### 60. ПОМИЛКА 404: бронювання неіснуючого сеансу (GET)
 GET {{host}}/showings/{{unknownId}}/bookings
 
-### 57. ПОМИЛКА 404: скасувати неіснуюче бронювання
+### 61. ПОМИЛКА 404: скасувати неіснуюче бронювання
 DELETE {{host}}/bookings/{{unknownId}}
 
-### 58. ПОМИЛКА 409: видалити фільм, на який посилається сеанс
+### 62. ПОМИЛКА 409: видалити фільм, на який посилається сеанс
 DELETE {{host}}/films/{{createFilm.response.body.id}}
 
-### 59. ПОМИЛКА 409: видалити зал, на який посилається сеанс
+### 63. ПОМИЛКА 409: видалити зал, на який посилається сеанс
 DELETE {{host}}/halls/{{createHall.response.body.id}}
 
-### 60. ПОМИЛКА 404: видалити неіснуючий фільм
+### 64. ПОМИЛКА 404: видалити неіснуючий фільм
 DELETE {{host}}/films/{{unknownId}}
 
-### 61. ПОМИЛКА 404: видалити неіснуючий зал
+### 65. ПОМИЛКА 404: видалити неіснуючий зал
 DELETE {{host}}/halls/{{unknownId}}
 
-### 62. УСПІХ 201 + 204: створити й видалити фільм без сеансів
+### 66. ПОМИЛКА 400: видалити фільм з некоректним ObjectId
+DELETE {{host}}/films/{{badId}}
+
+### 67. ПОМИЛКА 400: видалити зал з некоректним ObjectId
+DELETE {{host}}/halls/{{badId}}
+
+### 68. УСПІХ 201: створити тимчасовий фільм
 # @name tempFilm
 POST {{host}}/films
 Content-Type: application/json
@@ -426,46 +438,46 @@ Content-Type: application/json
   "releaseYear": 2024
 }
 
-### 63. УСПІХ 204: видалити тимчасовий фільм
+### 69. УСПІХ 204: видалити тимчасовий фільм
 DELETE {{host}}/films/{{tempFilm.response.body.id}}
 
-### 64. УСПІХ 201 + 204: створити й видалити зал без сеансів
+### 70. УСПІХ 201: створити тимчасовий зал
 # @name tempHall
 POST {{host}}/halls
 Content-Type: application/json
 
 {
-  "name": "Тимчасова зала",
+  "name": "Тимчасова зала {{$timestamp}}",
   "rows": 1,
   "seatsPerRow": 1
 }
 
-### 65. УСПІХ 204: видалити тимчасовий зал
+### 71. УСПІХ 204: видалити тимчасовий зал
 DELETE {{host}}/halls/{{tempHall.response.body.id}}
 
-### Пагінація і спадний порядок (200)
+### 72. Пагінація і спадний порядок (200)
 GET {{host}}/showings?filmId={{createFilm.response.body.id}}&page=1&limit=1&sort=desc
 
-### Друга сторінка (200)
+### 73. Друга сторінка (200)
 GET {{host}}/showings?filmId={{createFilm.response.body.id}}&page=2&limit=1&sort=desc
 
-### ПОМИЛКА 400: page поза межами
+### 74. ПОМИЛКА 400: page поза межами
 GET {{host}}/showings?page=0
 
-### ПОМИЛКА 400: page не ціле
+### 75. ПОМИЛКА 400: page не ціле
 GET {{host}}/showings?page=1.5
 
-### ПОМИЛКА 400: page не число
+### 76. ПОМИЛКА 400: page не число
 GET {{host}}/showings?page=text
 
-### ПОМИЛКА 400: limit нижче 1
+### 77. ПОМИЛКА 400: limit нижче 1
 GET {{host}}/showings?limit=0
 
-### ПОМИЛКА 400: limit більше 100
+### 78. ПОМИЛКА 400: limit більше 100
 GET {{host}}/showings?limit=101
 
-### ПОМИЛКА 400: limit не ціле
+### 79. ПОМИЛКА 400: limit не ціле
 GET {{host}}/showings?limit=1.5
 
-### ПОМИЛКА 400: невідоме sort
+### 80. ПОМИЛКА 400: невідоме sort
 GET {{host}}/showings?sort=other
