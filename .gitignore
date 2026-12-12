@@ -1,0 +1,16 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.local
+*.log
+npm-debug.log*
+coverage/
+__pycache__/
+*.pyc
+.DS_Store
+.idea/
+.vscode/
+
+.env.*
+!.env.example
